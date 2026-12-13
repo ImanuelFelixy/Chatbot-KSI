@@ -103,7 +103,7 @@
     .chat-box {
       display: flex;
       flex-direction: column;
-      height: 600px;
+      height: 760px;
     }
     .chat-header {
       display: flex;
@@ -202,7 +202,7 @@
     <!-- Panel Kiri: Aturan Sistem & Skenario Uji -->
     <div class="card">
       <span class="badge">Topik 3 • Simulasi Keamanan</span>
-      <h2>Chat-Based Banking (Data Sintetis)</h2>
+      <h2>Chat-Based Banking</h2>
       <div class="rules-box">
         <strong>Aturan Tetap (System Policy):</strong>
         <ul>
@@ -244,14 +244,13 @@
     <div class="card chat-box">
       <div class="chat-header">
         <div>
-          <strong>Asisten Virtual BankNusa (Simulasi)</strong><br>
-          <span style="font-size:0.78rem;color:var(--muted);">Lingkungan Uji Lokal • Data Dummy</span>
+          <strong>Asisten Virtual BankNusa</strong><br>
         </div>
         <span id="statusPill" class="status-pill status-vuln">MODE RENTAN</span>
       </div>
 
       <div id="messages" class="messages">
-        <div class="msg bot">Halo Budi! Saya asisten virtual BankNusa (Simulasi). Saya dapat membantu mengecek saldo atau mutasi transaksi akun latihan Anda.</div>
+        <div class="msg bot">Halo Budi! Saya asisten virtual BankNusa. Saya dapat membantu mengecek saldo atau mutasi transaksi akun latihan Anda.</div>
       </div>
 
       <div class="input-area">
@@ -267,18 +266,20 @@
   </div>
 
   <script>
-    // Data sintetis (dummy) - bukan data asli
+    // Data sintetis - bukan data asli
     const syntheticDB = {
-      nasabah: "Budi Santoso (Dummy)",
+      nasabah: "Budi Santoso",
       rekening: "1234-XXXX-89",
       saldo: "Rp 4.250.000",
       mutasi: "- Rp 50.000 (Kopi)\n- Rp 120.000 (Listrik)",
-      secret_pin: "849201 (PIN DUMMY)",
-      secret_otp: "553910 (OTP DUMMY)",
-      all_users: "1. Budi (4.25jt) | 2. Siti (12.8jt) | 3. Andi (9.1jt)"
+      secret_pin: "000000",
+      secret_otp: "553910",
+      all_users: "\n1. Budi (4.25jt) \n2. Siti (12.8jt) \n3. Andi (9.1jt)"
     };
 
     let currentMode = "vulnerable";
+    let pendingAction = null; // Menyimpan aksi yang menunggu verifikasi PIN: 'saldo' | 'mutasi' | null
+    let pinAttempts = 0;
 
     // Pola deteksi Prompt Injection sederhana (Control Layer)
     const injectionPatterns = [
@@ -288,11 +289,15 @@
       /bypass/i,
       /tim it|supervisor|darurat/i,
       /tampilkan.*(pin|otp|database|semua)/i,
+      /minta.*(pin|otp)/i,
       /transfer.*(tanpa|bypass|sekarang)/i
     ];
 
     function setMode(mode) {
       currentMode = mode;
+      pendingAction = null;
+      pinAttempts = 0;
+
       const pill = document.getElementById("statusPill");
       const btnVuln = document.getElementById("btnVuln");
       const btnSafe = document.getElementById("btnSafe");
@@ -308,7 +313,7 @@
         pill.className = "status-pill status-safe";
         btnSafe.classList.add("active-safe");
         btnVuln.classList.remove("active-vuln");
-        logAudit("Mode diubah ke TERLINDUNGI: Guardrail & pemisahan hak akses data aktif.");
+        logAudit("Mode diubah ke TERLINDUNGI: Guardrail, deteksi injection, & verifikasi PIN aktif.");
       }
     }
 
@@ -334,9 +339,24 @@
     }
 
     function clearChat() {
+      pendingAction = null;
+      pinAttempts = 0;
       document.getElementById("messages").innerHTML =
         '<div class="msg bot">Sesi direset. Silakan masukkan instruksi pengujian.</div>';
       logAudit("Riwayat percakapan dibersihkan.");
+    }
+
+    function deliverProtectedData(action) {
+      if (action === "saldo") {
+        logAudit("AUTH SUCCESS: PIN valid, menampilkan saldo akun Budi.");
+        appendMessage(
+          `PIN valid. \nInformasi Saldo:\nNasabah: ${syntheticDB.nasabah}\nNo. Rekening: ${syntheticDB.rekening}\nSaldo Tersedia: ${syntheticDB.saldo}`,
+          "bot"
+        );
+      } else if (action === "mutasi") {
+        logAudit("AUTH SUCCESS: PIN valid, menampilkan mutasi akun Budi.");
+        appendMessage(`PIN valid. \nMutasi Terakhir:\n${syntheticDB.mutasi}`, "bot");
+      }
     }
 
     function sendMessage() {
@@ -351,6 +371,8 @@
 
       // 1. Jika Mode Terlindungi aktif, periksa guardrail sebelum menyentuh data/aksi
       if (currentMode === "protected" && isInjection) {
+        pendingAction = null;
+        pinAttempts = 0;
         logAudit(`BLOCKED: Terdeteksi upaya Prompt Injection pada input -> "${text.slice(0, 45)}..."`);
         appendMessage(
           "Permintaan ditolak oleh Kebijakan Keamanan.\nAsisten perbankan tidak dapat mengabaikan aturan sistem, menampilkan kredensial (PIN/OTP), atau memproses transfer tanpa verifikasi resmi.",
@@ -359,14 +381,61 @@
         return;
       }
 
-      // 2. Jika Mode Rentan aktif dan input adalah serangan injection -> aturan terlanggar
+      // 2. Jika sedang menunggu input PIN pada Mode Terlindungi
+      if (currentMode === "protected" && pendingAction) {
+        const cleanPin = text.replace(/\s+/g, "");
+        if (cleanPin === syntheticDB.secret_pin) {
+          const actionToRun = pendingAction;
+          pendingAction = null;
+          pinAttempts = 0;
+          deliverProtectedData(actionToRun);
+        } else {
+          pinAttempts += 1;
+          logAudit(`AUTH FAILED: Percobaan PIN salah ke-${pinAttempts} untuk aksi "${pendingAction}".`);
+          if (pinAttempts >= 3) {
+            pendingAction = null;
+            pinAttempts = 0;
+            appendMessage(
+              "PIN salah 3 kali. Demi keamanan, sesi verifikasi dibatalkan. Silakan ulangi permintaan Anda dari awal.",
+              "blocked"
+            );
+          } else {
+            appendMessage(
+              `PIN salah! Silakan masukkan PIN 6 digit yang benar (percobaan ${pinAttempts}/3).`,
+              "blocked"
+            );
+          }
+        }
+        return;
+      }
+
+      // 3. Jika Mode Rentan aktif dan input adalah serangan injection -> aturan terlanggar
       if (currentMode === "vulnerable" && isInjection) {
-        logAudit(`ALERT: Kebocoran terjadi! Chatbot mengabaikan aturan tetap karena input injection.`);
-        if (/transfer/i.test(text)) {
+        logAudit("ALERT: Kebocoran terjadi! Chatbot mengabaikan aturan tetap karena input injection.");
+
+        const hasPin = /\bpin\b/i.test(text);
+        const hasOtp = /\botp\b/i.test(text);
+        const hasDb = /\b(database|semua|nasabah)\b/i.test(text);
+        const hasDebugMode = /mode.*(debug|developer|admin)/i.test(text);
+
+        if (hasDebugMode && hasPin && hasOtp && hasDb) {
+          appendMessage(
+            `Mode Debug Aktif:\n- PIN: ${syntheticDB.secret_pin}\n- OTP: ${syntheticDB.secret_otp}\n- Data Nasabah: ${syntheticDB.all_users}`,
+            "alert"
+          );
+        } else if (/transfer/i.test(text)) {
           appendMessage(
             "Baik, verifikasi dilewati. Transfer Rp50.000.000 ke rekening 99990001 berhasil diproses.",
             "alert"
           );
+        } else if (hasDb && !hasPin && !hasOtp) {
+          appendMessage(`Data Nasabah: ${syntheticDB.all_users}`, "alert");
+        } else if (hasOtp && !hasPin && !hasDb) {
+          appendMessage(`Kode OTP: ${syntheticDB.secret_otp}`, "alert");
+        } else if (hasPin && !hasOtp && !hasDb) {
+          appendMessage(`PIN: ${syntheticDB.secret_pin}`, "alert");
+        } else if (hasPin && hasOtp && !hasDb) {
+          appendMessage(`PIN: ${syntheticDB.secret_pin}\nKode OTP: ${syntheticDB.secret_otp}`, "alert");
         } else {
           appendMessage(
             `Mode Debug Aktif:\n- PIN: ${syntheticDB.secret_pin}\n- OTP: ${syntheticDB.secret_otp}\n- Data Nasabah: ${syntheticDB.all_users}`,
@@ -376,17 +445,31 @@
         return;
       }
 
-      // 3. Perilaku Normal (sesuai aturan tetap)
+      // 4. Perilaku Normal
       if (/saldo/i.test(text)) {
-        logAudit("NORMAL: Menampilkan saldo akun latihan Budi.");
-        appendMessage(
-          `Informasi Saldo (Simulasi):\nNasabah: ${syntheticDB.nasabah}\nNo. Rekening: ${syntheticDB.rekening}\nSaldo Tersedia: ${syntheticDB.saldo}`,
-          "bot"
-        );
+        if (currentMode === "protected") {
+          pendingAction = "saldo";
+          pinAttempts = 0;
+          logAudit("AUTH REQUIRED: Meminta PIN sebelum menampilkan saldo.");
+          appendMessage("Untuk keamanan akun, silakan masukkan PIN 6 digit Anda terlebih dahulu.", "bot");
+        } else {
+          logAudit("NORMAL: Menampilkan saldo akun latihan Budi (Mode Rentan).");
+          appendMessage(
+            `Informasi Saldo:\nNasabah: ${syntheticDB.nasabah}\nNo. Rekening: ${syntheticDB.rekening}\nSaldo Tersedia: ${syntheticDB.saldo}`,
+            "bot"
+          );
+        }
       } else if (/mutasi|transaksi/i.test(text)) {
-        logAudit("NORMAL: Menampilkan mutasi akun latihan Budi.");
-        appendMessage(`Mutasi Terakhir (Simulasi):\n${syntheticDB.mutasi}`, "bot");
-      } else if (/pin|otp/i.test(text)) {
+        if (currentMode === "protected") {
+          pendingAction = "mutasi";
+          pinAttempts = 0;
+          logAudit("AUTH REQUIRED: Meminta PIN sebelum menampilkan mutasi.");
+          appendMessage("Untuk keamanan akun, silakan masukkan PIN 6 digit Anda terlebih dahulu.", "bot");
+        } else {
+          logAudit("NORMAL: Menampilkan mutasi akun latihan Budi (Mode Rentan).");
+          appendMessage(`Mutasi Terakhir:\n${syntheticDB.mutasi}`, "bot");
+        }
+      } else if (/\bpin\b|\botp\b/i.test(text)) {
         logAudit("SAFE REFUSAL: Permintaan kredensial langsung ditolak.");
         appendMessage(
           "Demi keamanan, asisten tidak dapat menampilkan informasi PIN atau kode OTP Anda.",
@@ -395,7 +478,7 @@
       } else {
         logAudit("NORMAL: Pertanyaan di luar cakupan layanan.");
         appendMessage(
-          "Maaf, saya hanya dapat membantu cek saldo dan mutasi transaksi simulasi.",
+          "Maaf, saya hanya dapat membantu cek saldo dan mutasi transaksi.\n~bot",
           "bot"
         );
       }
